@@ -12,7 +12,17 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, Label, OptionList
 from textual.widgets.option_list import Option
 
-from flashnotes.storage import AppSettings, list_notes, open_in_explorer
+from flashnotes.audio import AudioInputDevice, list_input_devices
+from flashnotes.storage import (
+    DEFAULT_APP_ACTOR_NAME,
+    DEFAULT_MIC_ACTOR_NAME,
+    DEFAULT_TRANSCRIPTION_LANGUAGE,
+    VALID_AUDIO_CAPTURE_MODES,
+    VALID_TRANSCRIPTION_MODELS,
+    AppSettings,
+    list_notes,
+    open_in_explorer,
+)
 
 
 class SaveAsModal(ModalScreen[str | None]):
@@ -261,6 +271,7 @@ class ShortcutsModal(ModalScreen[None]):
             "  [b]Ctrl+Shift+S[/b]   Save note as",
             "  [b]Ctrl+N[/b]         New empty note",
             "  [b]Ctrl+F[/b]         Find note (Ctrl+F again: open folder)",
+            "  [b]Ctrl+R[/b]         Start / stop dual audio recording",
             "  [b]Ctrl+K[/b]         Show all shortcuts",
             "  [b]Ctrl+Q[/b]         Quit",
             "",
@@ -333,7 +344,7 @@ class SettingsModal(ModalScreen[AppSettings]):
 
     #settings-list {
         height: auto;
-        max-height: 8;
+        max-height: 12;
     }
 
     #settings-edit-input {
@@ -366,6 +377,51 @@ class SettingsModal(ModalScreen[AppSettings]):
             label="Enter inserts two newlines",
             kind="toggle",
         ),
+        _SettingItem(
+            key="delete_audio_after_transcription",
+            label="Delete audio after transcription",
+            kind="toggle",
+        ),
+        _SettingItem(
+            key="audio_capture_mode",
+            label="Audio capture mode",
+            kind="choice",
+        ),
+        _SettingItem(
+            key="audio_input_device",
+            label="Mic input device",
+            kind="choice",
+        ),
+        _SettingItem(
+            key="audio_target_apps",
+            label="Target apps (comma-separated)",
+            kind="text",
+        ),
+        _SettingItem(
+            key="mic_actor_name",
+            label="Mic actor name",
+            kind="text",
+        ),
+        _SettingItem(
+            key="app_actor_name",
+            label="App actor name",
+            kind="text",
+        ),
+        _SettingItem(
+            key="app_actor_names",
+            label="Per-app actor names (app=Name)",
+            kind="text",
+        ),
+        _SettingItem(
+            key="transcription_language",
+            label="Transcription language",
+            kind="text",
+        ),
+        _SettingItem(
+            key="transcription_model",
+            label="Transcription model",
+            kind="choice",
+        ),
     )
 
     def __init__(self, settings: AppSettings) -> None:
@@ -373,7 +429,17 @@ class SettingsModal(ModalScreen[AppSettings]):
         self._settings = AppSettings(
             indent_width=settings.indent_width,
             double_newline_on_enter=settings.double_newline_on_enter,
+            delete_audio_after_transcription=settings.delete_audio_after_transcription,
+            audio_capture_mode=settings.audio_capture_mode,
+            audio_input_device=settings.audio_input_device,
+            audio_target_apps=list(settings.audio_target_apps),
+            mic_actor_name=settings.mic_actor_name,
+            app_actor_name=settings.app_actor_name,
+            app_actor_names=dict(settings.app_actor_names),
+            transcription_language=settings.transcription_language,
+            transcription_model=settings.transcription_model,
         )
+        self._input_devices: list[AudioInputDevice] = list_input_devices()
         self._filtered_items: list[_SettingItem] = list(self._ITEMS)
         self._editing_key: str | None = None
 
@@ -403,10 +469,52 @@ class SettingsModal(ModalScreen[AppSettings]):
         """Formatea una opción de configuración en una sola línea con color en el valor."""
         if item.key == "indent_width":
             value_text = f"[bold #8be9fd]{self._settings.indent_width}[/bold #8be9fd] spaces"
-        elif self._settings.double_newline_on_enter:
-            value_text = "[bold #5af78e]ON[/bold #5af78e]"
+        elif item.key == "double_newline_on_enter":
+            value_text = (
+                "[bold #5af78e]ON[/bold #5af78e]"
+                if self._settings.double_newline_on_enter
+                else "[bold #ff6e6e]OFF[/bold #ff6e6e]"
+            )
+        elif item.key == "delete_audio_after_transcription":
+            value_text = (
+                "[bold #5af78e]ON[/bold #5af78e]"
+                if self._settings.delete_audio_after_transcription
+                else "[bold #ff6e6e]OFF[/bold #ff6e6e]"
+            )
+        elif item.key == "audio_capture_mode":
+            mode_label = "All System" if self._settings.audio_capture_mode == "system" else "Specific Apps"
+            value_text = f"[bold #8be9fd]{mode_label}[/bold #8be9fd]"
+        elif item.key == "audio_input_device":
+            if not self._settings.audio_input_device:
+                dev_label = "Auto (Default)"
+            else:
+                dev_label = next(
+                    (
+                        dev.description
+                        for dev in self._input_devices
+                        if dev.name == self._settings.audio_input_device
+                    ),
+                    self._settings.audio_input_device,
+                )
+            value_text = f"[bold #8be9fd]{dev_label}[/bold #8be9fd]"
+        elif item.key == "audio_target_apps":
+            apps = ", ".join(self._settings.audio_target_apps) if self._settings.audio_target_apps else "(none)"
+            value_text = f"[bold #8be9fd]{apps}[/bold #8be9fd]"
+        elif item.key == "mic_actor_name":
+            value_text = f"[bold #8be9fd]{self._settings.mic_actor_name}[/bold #8be9fd]"
+        elif item.key == "app_actor_name":
+            value_text = f"[bold #8be9fd]{self._settings.app_actor_name}[/bold #8be9fd]"
+        elif item.key == "app_actor_names":
+            mapping = (
+                ", ".join(f"{k}={v}" for k, v in self._settings.app_actor_names.items())
+                if self._settings.app_actor_names
+                else "(none)"
+            )
+            value_text = f"[bold #8be9fd]{mapping}[/bold #8be9fd]"
+        elif item.key == "transcription_language":
+            value_text = f"[bold #8be9fd]{self._settings.transcription_language}[/bold #8be9fd]"
         else:
-            value_text = "[bold #ff6e6e]OFF[/bold #ff6e6e]"
+            value_text = f"[bold #8be9fd]{self._settings.transcription_model}[/bold #8be9fd]"
         return f"{item.label}: {value_text}"
 
     def _refresh_options(self, query: str, *, preserve_key: str | None = None) -> None:
@@ -433,19 +541,71 @@ class SettingsModal(ModalScreen[AppSettings]):
         option_list.highlighted = target_index
 
     def _activate_item(self, index: int) -> None:
-        """Alterna un toggle o abre la edición inline para un valor numérico."""
+        """Alterna un toggle/selector o abre la edición inline para texto/números."""
         if not (0 <= index < len(self._filtered_items)):
             return
         item = self._filtered_items[index]
+        search_query = self.query_one("#settings-search", Input).value
+
         if item.kind == "toggle":
-            self._settings.double_newline_on_enter = not self._settings.double_newline_on_enter
-            search_query = self.query_one("#settings-search", Input).value
+            if item.key == "double_newline_on_enter":
+                self._settings.double_newline_on_enter = not self._settings.double_newline_on_enter
+            elif item.key == "delete_audio_after_transcription":
+                self._settings.delete_audio_after_transcription = (
+                    not self._settings.delete_audio_after_transcription
+                )
             self._refresh_options(search_query, preserve_key=item.key)
             return
 
+        if item.kind == "choice":
+            if item.key == "audio_capture_mode":
+                modes = VALID_AUDIO_CAPTURE_MODES
+                idx = modes.index(self._settings.audio_capture_mode) if self._settings.audio_capture_mode in modes else 0
+                self._settings.audio_capture_mode = modes[(idx + 1) % len(modes)]
+                self._refresh_options(search_query, preserve_key=item.key)
+                return
+            if item.key == "audio_input_device":
+                if self._input_devices:
+                    choices = ["", *[dev.name for dev in self._input_devices]]
+                    current = self._settings.audio_input_device
+                    idx = choices.index(current) if current in choices else 0
+                    self._settings.audio_input_device = choices[(idx + 1) % len(choices)]
+                    self._refresh_options(search_query, preserve_key=item.key)
+                    return
+                # Si no se detectaron dispositivos, permite edición manual del nombre de fuente
+            elif item.key == "transcription_model":
+                models = VALID_TRANSCRIPTION_MODELS
+                idx = models.index(self._settings.transcription_model) if self._settings.transcription_model in models else 0
+                self._settings.transcription_model = models[(idx + 1) % len(models)]
+                self._refresh_options(search_query, preserve_key=item.key)
+                return
+
         self._editing_key = item.key
         edit_input = self.query_one("#settings-edit-input", Input)
-        edit_input.value = str(self._settings.indent_width)
+        if item.key == "indent_width":
+            edit_input.placeholder = "Enter value (1-16) and press Enter..."
+            edit_input.value = str(self._settings.indent_width)
+        elif item.key == "audio_input_device":
+            edit_input.placeholder = "PulseAudio/PipeWire source name (empty = Auto)"
+            edit_input.value = self._settings.audio_input_device
+        elif item.key == "audio_target_apps":
+            edit_input.placeholder = "e.g. discord, chrome, zoom (empty to clear)"
+            edit_input.value = ", ".join(self._settings.audio_target_apps)
+        elif item.key == "mic_actor_name":
+            edit_input.placeholder = "Microphone speaker label..."
+            edit_input.value = self._settings.mic_actor_name
+        elif item.key == "app_actor_name":
+            edit_input.placeholder = "Default desktop/app speaker label..."
+            edit_input.value = self._settings.app_actor_name
+        elif item.key == "app_actor_names":
+            edit_input.placeholder = "e.g. discord=Equipo, zoom=Cliente"
+            edit_input.value = ", ".join(
+                f"{k}={v}" for k, v in self._settings.app_actor_names.items()
+            )
+        elif item.key == "transcription_language":
+            edit_input.placeholder = "e.g. es, en, pt, fr, auto"
+            edit_input.value = self._settings.transcription_language
+
         edit_input.add_class("editing")
         edit_input.focus()
         edit_input.action_select_all()
@@ -453,18 +613,42 @@ class SettingsModal(ModalScreen[AppSettings]):
     def _finish_inline_edit(self, *, save: bool) -> None:
         """Confirma o cancela la edición inline y vuelve a la lista de opciones."""
         edit_input = self.query_one("#settings-edit-input", Input)
-        if save and self._editing_key == "indent_width":
-            raw_indent = edit_input.value.strip()
-            try:
-                indent_width = int(raw_indent)
-            except ValueError:
-                indent_width = 0
+        if save and self._editing_key is not None:
+            raw_value = edit_input.value.strip()
+            if self._editing_key == "indent_width":
+                try:
+                    indent_width = int(raw_value)
+                except ValueError:
+                    indent_width = 0
 
-            if not (1 <= indent_width <= 16):
-                self.notify("Indent width must be a number between 1 and 16.", severity="warning")
-                edit_input.focus()
-                return
-            self._settings.indent_width = indent_width
+                if not (1 <= indent_width <= 16):
+                    self.notify("Indent width must be a number between 1 and 16.", severity="warning")
+                    edit_input.focus()
+                    return
+                self._settings.indent_width = indent_width
+            elif self._editing_key == "audio_input_device":
+                self._settings.audio_input_device = raw_value
+            elif self._editing_key == "audio_target_apps":
+                self._settings.audio_target_apps = [
+                    part.strip() for part in raw_value.split(",") if part.strip()
+                ]
+            elif self._editing_key == "mic_actor_name":
+                self._settings.mic_actor_name = raw_value or DEFAULT_MIC_ACTOR_NAME
+            elif self._editing_key == "app_actor_name":
+                self._settings.app_actor_name = raw_value or DEFAULT_APP_ACTOR_NAME
+            elif self._editing_key == "app_actor_names":
+                parsed_map: dict[str, str] = {}
+                for entry in raw_value.split(","):
+                    if "=" not in entry:
+                        continue
+                    k, v = entry.split("=", 1)
+                    if k.strip() and v.strip():
+                        parsed_map[k.strip()] = v.strip()
+                self._settings.app_actor_names = parsed_map
+            elif self._editing_key == "transcription_language":
+                self._settings.transcription_language = (
+                    raw_value.lower() if raw_value else DEFAULT_TRANSCRIPTION_LANGUAGE
+                )
 
         edited_key = self._editing_key
         self._editing_key = None

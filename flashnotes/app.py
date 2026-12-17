@@ -6,13 +6,14 @@ import re
 
 from rich.style import Style
 from rich.text import Text
-from textual import events
+from textual import events, work
 from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding
 from textual.screen import Screen
-from textual.widgets import Footer, TextArea
+from textual.widgets import Footer, Static, TextArea
 from textual.widgets.text_area import Selection
 
+from flashnotes.audio import DualAudioRecorder, RecordingResult
 from flashnotes.links import find_link_at, find_links_in_line
 from flashnotes.modals import (
     NoteFinderModal,
@@ -35,6 +36,7 @@ from flashnotes.storage import (
     save_last_note,
     save_settings,
 )
+from flashnotes.transcriber import transcribe_recording
 
 _TASK_ITEM_RE = re.compile(r"^([ \t]*)([-*] )?\[([ xX])\] (.*)$")
 _LIST_ITEM_RE = re.compile(r"^([ \t]*)([-*]|\d+\.) (.*)$")
@@ -442,6 +444,32 @@ class NoteEditor(TextArea):
         self._move_logical_line(1, select=select)
 
 
+class RecordingIndicator(Static):
+    """Indicador minimalista de micrófono superpuesto en la esquina superior derecha del marco."""
+
+    can_focus = False
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__("🎙", *args, **kwargs)
+        self.state: str = "idle"
+        self._refresh_display()
+
+    def set_state(self, state: str) -> None:
+        """Actualiza el estado visual del indicador (idle, recording, transcribing)."""
+        if self.state == state:
+            return
+        self.state = state
+        self._refresh_display()
+
+    def _refresh_display(self) -> None:
+        """Muestra u oculta el micrófono en rojo o amarillo según el estado."""
+        self.remove_class("active", "recording", "transcribing")
+        if self.state == "recording":
+            self.add_class("active", "recording")
+        elif self.state == "transcribing":
+            self.add_class("active", "transcribing")
+
+
 class EditorScreen(Screen[None]):
     """Pantalla principal con el editor enmarcado y atajos de notas."""
 
@@ -451,6 +479,7 @@ class EditorScreen(Screen[None]):
         Binding("ctrl+n", "new_note", "New", show=False, priority=True),
         Binding("ctrl+f", "find_note", "Find", priority=True),
         Binding("ctrl+k", "show_shortcuts", "Shortcuts", priority=True),
+        Binding("ctrl+r", "toggle_recording", "Record", show=False, priority=True),
         Binding("ctrl+t", "toggle_task", "Task", show=False, priority=True),
         Binding("ctrl+d", "toggle_done", "Done", show=False, priority=True),
         Binding("ctrl+y", "toggle_ordered_list", "Ordered list", show=False, priority=True),
@@ -465,6 +494,13 @@ class EditorScreen(Screen[None]):
         self.current_file: Path | None = None
         self.dirty: bool = False
         self._saved_text: str = ""
+        self._recorder = DualAudioRecorder()
+        self._transcribing_jobs: int = 0
+
+    @property
+    def is_recording(self) -> bool:
+        """Indica si el grabador dual está activo."""
+        return self._recorder.is_recording
 
     def compose(self) -> ComposeResult:
         settings = load_settings()
@@ -476,6 +512,7 @@ class EditorScreen(Screen[None]):
             double_newline_on_enter=settings.double_newline_on_enter,
             id="editor",
         )
+        yield RecordingIndicator(id="recording-indicator")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -668,6 +705,75 @@ class EditorScreen(Screen[None]):
     def action_move_lines_down(self) -> None:
         self.query_one("#editor", NoteEditor).move_lines(1)
 
+    def _refresh_indicator(self) -> None:
+        """Sincroniza el indicador de micrófono con el estado actual."""
+        indicator = self.query_one("#recording-indicator", RecordingIndicator)
+        if self._recorder.is_recording:
+            indicator.set_state("recording")
+        elif self._transcribing_jobs > 0:
+            indicator.set_state("transcribing")
+        else:
+            indicator.set_state("idle")
+
+    def action_toggle_recording(self) -> None:
+        """Inicia o detiene la grabación dual con Ctrl+R sin bloquear la edición."""
+        if self._recorder.is_recording:
+            self._stop_recording()
+        else:
+            self._start_recording()
+
+    def _start_recording(self) -> None:
+        """Inicia la captura dual de audio y muestra el indicador en rojo."""
+        settings = load_settings()
+        try:
+            self._recorder.start(self.notes_dir, settings)
+        except Exception as exc:
+            self.notify(f"Could not start recording: {exc}", severity="error")
+            return
+
+        self._refresh_indicator()
+        self.notify("Recording started", timeout=1.5)
+
+    def _stop_recording(self) -> None:
+        """Detiene la grabación y lanza la transcripción en segundo plano."""
+        result = self._recorder.stop()
+        if result is None:
+            self._refresh_indicator()
+            return
+
+        self._transcribing_jobs += 1
+        self._refresh_indicator()
+        if result.warnings:
+            self.notify(" | ".join(result.warnings), severity="warning", timeout=12.0)
+        else:
+            self.notify("Recording stopped. Transcribing in background...", timeout=2.0)
+        self._run_transcription(result, load_settings())
+
+    def stop_active_recording(self) -> None:
+        """Detiene y guarda limpiamente los WAV si la app se cierra durante una grabación."""
+        if self._recorder.is_recording:
+            self._recorder.stop()
+
+    @work(thread=True)
+    def _run_transcription(self, result: RecordingResult, settings: AppSettings) -> None:
+        """Ejecuta la transcripción en CPU en un hilo secundario."""
+        note_path: Path | None = None
+        error_msg: str | None = None
+        try:
+            note_path = transcribe_recording(result, self.notes_dir, settings)
+        except Exception as exc:
+            error_msg = str(exc)
+
+        def finish_on_ui() -> None:
+            self._transcribing_jobs = max(0, self._transcribing_jobs - 1)
+            self._refresh_indicator()
+            if error_msg is not None:
+                self.notify(f"Transcription error: {error_msg}", severity="error", timeout=15.0)
+            elif note_path is not None:
+                self.notify(f"Transcript saved: {note_path.name}", timeout=3.0)
+
+        self.app.call_from_thread(finish_on_ui)
+
 
 class FlashNotesApp(App[None]):
     """Aplicación TUI minimalista para tomar notas rápidas."""
@@ -675,9 +781,11 @@ class FlashNotesApp(App[None]):
     CSS = """
     Screen {
         background: $surface;
+        layers: base overlay;
     }
 
     #editor {
+        layer: base;
         width: 1fr;
         height: 1fr;
         border: round $accent;
@@ -685,6 +793,31 @@ class FlashNotesApp(App[None]):
         border-title-color: $text;
         border-title-style: bold;
         padding: 0 1;
+    }
+
+    #recording-indicator {
+        layer: overlay;
+        dock: right;
+        display: none;
+        width: auto;
+        height: 1;
+        background: $surface;
+        padding: 0 1;
+        margin: 0 1;
+    }
+
+    #recording-indicator.active {
+        display: block;
+    }
+
+    #recording-indicator.recording {
+        color: #ff5555;
+        text-style: bold;
+    }
+
+    #recording-indicator.transcribing {
+        color: #f1fa8c;
+        text-style: bold;
     }
 
     CommandPalette SearchIcon {
@@ -701,15 +834,26 @@ class FlashNotesApp(App[None]):
         yield from super().get_system_commands(screen)
         if isinstance(screen, EditorScreen):
             yield SystemCommand(
+                "Stop Recording" if screen.is_recording else "Start Recording",
+                "Toggle dual-channel audio recording (Ctrl+R)",
+                screen.action_toggle_recording,
+            )
+            yield SystemCommand(
                 "Rename",
                 "Rename the current note file",
                 screen.action_rename_note,
             )
             yield SystemCommand(
                 "Settings",
-                "Configure indentation and Enter behavior",
+                "Configure editor, audio capture, and transcription",
                 screen.action_open_settings,
             )
+
+    def action_quit(self) -> None:
+        """Finaliza la grabación activa antes de cerrar la aplicación."""
+        if isinstance(self.screen, EditorScreen) and self.screen.is_recording:
+            self.screen.stop_active_recording()
+        self.exit()
 
     def on_mount(self) -> None:
         self.push_screen(EditorScreen())

@@ -1,6 +1,6 @@
 """Utilidades de almacenamiento, estado persistente y sistema de archivos."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 import shutil
@@ -13,6 +13,15 @@ from pathlib import Path
 
 DEFAULT_INDENT_WIDTH = 4
 DEFAULT_DOUBLE_NEWLINE_ON_ENTER = True
+DEFAULT_DELETE_AUDIO_AFTER_TRANSCRIPTION = False
+DEFAULT_AUDIO_CAPTURE_MODE = "system"
+DEFAULT_AUDIO_INPUT_DEVICE = ""
+DEFAULT_MIC_ACTOR_NAME = "Micrófono"
+DEFAULT_APP_ACTOR_NAME = "App de charlas"
+DEFAULT_TRANSCRIPTION_LANGUAGE = "es"
+DEFAULT_TRANSCRIPTION_MODEL = "small"
+VALID_AUDIO_CAPTURE_MODES = ("system", "apps")
+VALID_TRANSCRIPTION_MODELS = ("tiny", "base", "small", "medium", "large-v3")
 
 
 @dataclass(slots=True)
@@ -21,6 +30,15 @@ class AppSettings:
 
     indent_width: int = DEFAULT_INDENT_WIDTH
     double_newline_on_enter: bool = DEFAULT_DOUBLE_NEWLINE_ON_ENTER
+    delete_audio_after_transcription: bool = DEFAULT_DELETE_AUDIO_AFTER_TRANSCRIPTION
+    audio_capture_mode: str = DEFAULT_AUDIO_CAPTURE_MODE
+    audio_input_device: str = DEFAULT_AUDIO_INPUT_DEVICE
+    audio_target_apps: list[str] = field(default_factory=list)
+    mic_actor_name: str = DEFAULT_MIC_ACTOR_NAME
+    app_actor_name: str = DEFAULT_APP_ACTOR_NAME
+    app_actor_names: dict[str, str] = field(default_factory=dict)
+    transcription_language: str = DEFAULT_TRANSCRIPTION_LANGUAGE
+    transcription_model: str = DEFAULT_TRANSCRIPTION_MODEL
 
 
 def get_notes_dir() -> Path:
@@ -54,6 +72,15 @@ def load_settings() -> AppSettings:
     """Carga la configuración del editor desde disco (con valores por defecto)."""
     indent_width = DEFAULT_INDENT_WIDTH
     double_newline = DEFAULT_DOUBLE_NEWLINE_ON_ENTER
+    delete_audio = DEFAULT_DELETE_AUDIO_AFTER_TRANSCRIPTION
+    audio_capture_mode = DEFAULT_AUDIO_CAPTURE_MODE
+    audio_input_device = DEFAULT_AUDIO_INPUT_DEVICE
+    audio_target_apps: list[str] = []
+    mic_actor_name = DEFAULT_MIC_ACTOR_NAME
+    app_actor_name = DEFAULT_APP_ACTOR_NAME
+    app_actor_names: dict[str, str] = {}
+    transcription_language = DEFAULT_TRANSCRIPTION_LANGUAGE
+    transcription_model = DEFAULT_TRANSCRIPTION_MODEL
 
     config_file = get_config_file()
     if config_file.is_file():
@@ -65,6 +92,41 @@ def load_settings() -> AppSettings:
             raw_double = data.get("double_newline_on_enter")
             if isinstance(raw_double, bool):
                 double_newline = raw_double
+            raw_delete_audio = data.get("delete_audio_after_transcription")
+            if isinstance(raw_delete_audio, bool):
+                delete_audio = raw_delete_audio
+            raw_capture_mode = data.get("audio_capture_mode")
+            if isinstance(raw_capture_mode, str) and raw_capture_mode in VALID_AUDIO_CAPTURE_MODES:
+                audio_capture_mode = raw_capture_mode
+            raw_input_device = data.get("audio_input_device")
+            if isinstance(raw_input_device, str):
+                audio_input_device = raw_input_device.strip()
+            raw_target_apps = data.get("audio_target_apps")
+            if isinstance(raw_target_apps, list):
+                audio_target_apps = [
+                    item.strip()
+                    for item in raw_target_apps
+                    if isinstance(item, str) and item.strip()
+                ]
+            raw_mic_actor = data.get("mic_actor_name")
+            if isinstance(raw_mic_actor, str) and raw_mic_actor.strip():
+                mic_actor_name = raw_mic_actor.strip()
+            raw_app_actor = data.get("app_actor_name")
+            if isinstance(raw_app_actor, str) and raw_app_actor.strip():
+                app_actor_name = raw_app_actor.strip()
+            raw_app_actors = data.get("app_actor_names")
+            if isinstance(raw_app_actors, dict):
+                app_actor_names = {
+                    k.strip(): v.strip()
+                    for k, v in raw_app_actors.items()
+                    if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()
+                }
+            raw_lang = data.get("transcription_language")
+            if isinstance(raw_lang, str) and raw_lang.strip():
+                transcription_language = raw_lang.strip().lower()
+            raw_model = data.get("transcription_model")
+            if isinstance(raw_model, str) and raw_model.strip():
+                transcription_model = raw_model.strip()
         except (OSError, json.JSONDecodeError, TypeError):
             pass
 
@@ -80,6 +142,15 @@ def load_settings() -> AppSettings:
     return AppSettings(
         indent_width=indent_width,
         double_newline_on_enter=double_newline,
+        delete_audio_after_transcription=delete_audio,
+        audio_capture_mode=audio_capture_mode,
+        audio_input_device=audio_input_device,
+        audio_target_apps=audio_target_apps,
+        mic_actor_name=mic_actor_name,
+        app_actor_name=app_actor_name,
+        app_actor_names=app_actor_names,
+        transcription_language=transcription_language,
+        transcription_model=transcription_model,
     )
 
 
@@ -89,6 +160,15 @@ def save_settings(settings: AppSettings) -> bool:
     payload = {
         "indent_width": settings.indent_width,
         "double_newline_on_enter": settings.double_newline_on_enter,
+        "delete_audio_after_transcription": settings.delete_audio_after_transcription,
+        "audio_capture_mode": settings.audio_capture_mode,
+        "audio_input_device": settings.audio_input_device,
+        "audio_target_apps": settings.audio_target_apps,
+        "mic_actor_name": settings.mic_actor_name,
+        "app_actor_name": settings.app_actor_name,
+        "app_actor_names": settings.app_actor_names,
+        "transcription_language": settings.transcription_language,
+        "transcription_model": settings.transcription_model,
     }
     try:
         config_file.parent.mkdir(parents=True, exist_ok=True)
